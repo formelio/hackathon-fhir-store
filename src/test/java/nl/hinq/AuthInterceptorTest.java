@@ -7,6 +7,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -86,6 +88,35 @@ class AuthInterceptorTest {
 	@Test
 	void inactiveTokenIsRejected() {
 		introspectionResponse = "{\"active\":false}";
+
+		AuthInterceptor interceptor = new AuthInterceptor(introspectionUrl());
+
+		assertThrows(AuthenticationException.class, () -> interceptor.authenticate(searchWithToken("abc")));
+	}
+
+	@Test
+	void activeTokenWithSpacesInJsonIsAllowed() {
+		introspectionResponse = "{ \"scope\" : \"x\" ,\n \"active\" :  true }";
+
+		new AuthInterceptor(introspectionUrl()).authenticate(searchWithToken("abc"));
+
+		assertEquals("token=abc", receivedBody.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(
+			strings = {
+				"{\"active\":false,\"claims\":{\"active\":true}}",
+				"{\"active\":\"true\"}",
+				"{\"active\":1}",
+				"{\"sub\":\"x\"}",
+				"{\"active\":true",
+				"[{\"active\":true}]",
+				"not json \"active\":true",
+				""
+			})
+	void tokenIsRejectedUnlessTopLevelActiveIsBooleanTrue(String response) {
+		introspectionResponse = response;
 
 		AuthInterceptor interceptor = new AuthInterceptor(introspectionUrl());
 

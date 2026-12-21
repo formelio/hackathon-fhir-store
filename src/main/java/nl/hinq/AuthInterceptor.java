@@ -5,6 +5,9 @@ import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.AuthenticationException;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 
 import java.net.URI;
@@ -18,6 +21,8 @@ import java.util.Objects;
 
 @Slf4j
 public class AuthInterceptor {
+
+	private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
 	static final String DEFAULT_NUTS_INTROSPECTION_URL =
 			"http://hinq-interop-services-nuts-internal.acc-hinq-interop-network-services.svc.cluster.local/internal/auth/v2/accesstoken/introspect";
@@ -119,9 +124,17 @@ public class AuthInterceptor {
 		}
 	}
 
+	// RFC 7662: only a top-level boolean "active": true counts. Malformed JSON counts as inactive.
 	private boolean isTokenActive(String responseBody) {
-		// Standard OAuth2 token introspection response (RFC 7662): {"active": true, ...}
-		return responseBody != null
-				&& (responseBody.contains("\"active\":true") || responseBody.contains("\"active\": true"));
+		if (responseBody == null || responseBody.isBlank()) {
+			return false;
+		}
+		try {
+			JsonNode active = OBJECT_MAPPER.readTree(responseBody).get("active");
+			return active != null && active.isBoolean() && active.booleanValue();
+		} catch (JsonProcessingException e) {
+			log.warn("Introspection response is not valid JSON");
+			return false;
+		}
 	}
 }
