@@ -10,10 +10,6 @@ public class SearchNarrowInterceptor {
 
 	@Hook(value = Pointcut.SERVER_INCOMING_REQUEST_POST_PROCESSED, order = 100)
 	public void resourceCreated(RequestDetails requestDetails) {
-		if (requestDetails.getAttribute("isAdmin") != null && (boolean) requestDetails.getAttribute("isAdmin")) {
-			return;
-		}
-
 		Map<String, String[]> parameters = requestDetails.getParameters();
 
 		String resourceName = requestDetails.getResourceName();
@@ -27,11 +23,10 @@ public class SearchNarrowInterceptor {
 				throw new IllegalArgumentException("Search for Patient must contain an identifier parameter.");
 			}
 		} else if (resourceName.equals("Coverage")) {
-			if (!parameters.containsKey("beneficiary") && !parameters.containsKey("patient") ) {
+			if (!parameters.containsKey("beneficiary") && !parameters.containsKey("patient")) {
 				throw new IllegalArgumentException("Search for Coverage must contain a beneficiary/patient parameter.");
 			}
-		}
-		else {
+		} else {
 			if (!parameters.containsKey("patient")) {
 				throw new IllegalArgumentException("Search for " + resourceName + " must contain a patient parameter.");
 			}
