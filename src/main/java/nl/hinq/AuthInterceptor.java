@@ -13,26 +13,42 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Objects;
 
 @Slf4j
 public class AuthInterceptor {
 
-	private static final String DEFAULT_NUTS_INTROSPECTION_URL =
+	static final String DEFAULT_NUTS_INTROSPECTION_URL =
 			"http://hinq-interop-services-nuts-internal.acc-hinq-interop-network-services.svc.cluster.local/internal/auth/v2/accesstoken/introspect";
 
-	private static final HttpClient httpClient = HttpClient.newHttpClient();
+	// Applies to connecting and to the whole request, so an unreachable Nuts node fails a request
+	// quickly instead of holding a server thread until the TCP connect gives up.
+	static final Duration DEFAULT_INTROSPECTION_TIMEOUT = Duration.ofSeconds(5);
 
 	private final String introspectionUrl;
+	private final Duration timeout;
+	private final HttpClient httpClient;
 
 	// HAPI creates custom interceptors by reflection, outside Spring, so configuration comes from the environment.
 	public AuthInterceptor() {
-		this(Objects.requireNonNullElse(System.getenv("NUTS_INTROSPECTION_URL"), DEFAULT_NUTS_INTROSPECTION_URL));
+		this(introspectionUrlOrDefault(System.getenv("NUTS_INTROSPECTION_URL")));
 	}
 
 	AuthInterceptor(String introspectionUrl) {
+		this(introspectionUrl, DEFAULT_INTROSPECTION_TIMEOUT);
+	}
+
+	AuthInterceptor(String introspectionUrl, Duration timeout) {
 		this.introspectionUrl = introspectionUrl;
-		log.info("Nuts token introspection URL: {}", introspectionUrl);
+		this.timeout = timeout;
+		this.httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
+		log.info("Nuts token introspection URL: {} (timeout {})", introspectionUrl, timeout);
+	}
+
+	// An empty or blank value (e.g. a variable declared without a value) counts as unset.
+	static String introspectionUrlOrDefault(String configured) {
+		return configured == null || configured.isBlank() ? DEFAULT_NUTS_INTROSPECTION_URL : configured.trim();
 	}
 
 	@Hook(Pointcut.SERVER_INCOMING_REQUEST_POST_PROCESSED)
@@ -49,14 +65,6 @@ public class AuthInterceptor {
 		}
 
 		String token = authorizationHeader.substring("Bearer ".length()).trim();
-
-		if (token.equals("hinq-admin-token")) {
-			log.info(
-					"Admin token used for request [{}] - skipping token introspection",
-					requestDetails.getRequestPath());
-			requestDetails.setAttribute("isAdmin", true);
-			return;
-		}
 
 		// GET_PAGE is following a search's paging link (?_getpages=...).
 		boolean isSearchReadOrPage =
@@ -77,6 +85,7 @@ public class AuthInterceptor {
 
 			HttpRequest introspectionRequest = HttpRequest.newBuilder()
 					.uri(URI.create(introspectionUrl))
+					.timeout(timeout)
 					.header("Content-Type", "application/x-www-form-urlencoded")
 					.POST(HttpRequest.BodyPublishers.ofString(formData))
 					.build();

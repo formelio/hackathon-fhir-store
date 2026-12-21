@@ -12,22 +12,31 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class AuthInterceptorTest {
 
 	private HttpServer server;
 	private final AtomicReference<String> receivedBody = new AtomicReference<>();
 	private String introspectionResponse;
+	private volatile long responseDelayMillis;
 
 	@BeforeEach
 	void startServer() throws IOException {
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		server.createContext("/introspect", exchange -> {
 			receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+			try {
+				Thread.sleep(responseDelayMillis);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
 			byte[] body = introspectionResponse.getBytes(StandardCharsets.UTF_8);
 			exchange.sendResponseHeaders(200, body.length);
 			try (OutputStream out = exchange.getResponseBody()) {
@@ -47,7 +56,7 @@ class AuthInterceptorTest {
 	}
 
 	private SystemRequestDetails searchWithToken(String token) {
-		SystemRequestDetails request = new SystemRequestDetails();
+		SystemRequestDetails request = new AttributeKeepingRequestDetails();
 		request.setRestOperationType(RestOperationTypeEnum.SEARCH_TYPE);
 		request.setRequestPath("Observation");
 		request.addHeader("Authorization", "Bearer " + token);
@@ -81,5 +90,48 @@ class AuthInterceptorTest {
 		AuthInterceptor interceptor = new AuthInterceptor(introspectionUrl());
 
 		assertThrows(AuthenticationException.class, () -> interceptor.authenticate(searchWithToken("abc")));
+	}
+
+	@Test
+	void adminTokenIsIntrospectedLikeAnyOtherToken() {
+		introspectionResponse = "{\"active\":false}";
+		SystemRequestDetails request = searchWithToken("hinq-admin-token");
+
+		AuthInterceptor interceptor = new AuthInterceptor(introspectionUrl());
+
+		assertThrows(AuthenticationException.class, () -> interceptor.authenticate(request));
+		assertEquals("token=hinq-admin-token", receivedBody.get());
+		assertNull(request.getAttribute("isAdmin"));
+	}
+
+	@Test
+	void adminTokenCannotWrite() {
+		introspectionResponse = "{\"active\":true}";
+		SystemRequestDetails request = searchWithToken("hinq-admin-token");
+		request.setRestOperationType(RestOperationTypeEnum.CREATE);
+
+		AuthInterceptor interceptor = new AuthInterceptor(introspectionUrl());
+
+		assertThrows(AuthenticationException.class, () -> interceptor.authenticate(request));
+	}
+
+	@Test
+	void slowIntrospectionTimesOut() {
+		introspectionResponse = "{\"active\":true}";
+		responseDelayMillis = 3_000;
+
+		AuthInterceptor interceptor = new AuthInterceptor(introspectionUrl(), Duration.ofMillis(200));
+
+		assertTimeoutPreemptively(
+				Duration.ofSeconds(2),
+				() -> assertThrows(AuthenticationException.class, () -> interceptor.authenticate(searchWithToken("abc"))));
+	}
+
+	@Test
+	void missingOrBlankUrlFallsBackToDefault() {
+		assertEquals(AuthInterceptor.DEFAULT_NUTS_INTROSPECTION_URL, AuthInterceptor.introspectionUrlOrDefault(null));
+		assertEquals(AuthInterceptor.DEFAULT_NUTS_INTROSPECTION_URL, AuthInterceptor.introspectionUrlOrDefault(""));
+		assertEquals(AuthInterceptor.DEFAULT_NUTS_INTROSPECTION_URL, AuthInterceptor.introspectionUrlOrDefault("  "));
+		assertEquals("http://nuts/introspect", AuthInterceptor.introspectionUrlOrDefault(" http://nuts/introspect "));
 	}
 }
